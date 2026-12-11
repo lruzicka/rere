@@ -1,10 +1,10 @@
 # rere
 
-Read-only inspection of Fedora release validation pages on the Fedora wiki.
+Read and report Fedora release validation results on the Fedora wiki.
 
 ## Scope
 
-This first slice provides only `rere list`. By default it shows:
+`rere list` inspects the wiki read-only. It shows:
 
 - the validation matrices that actually exist for the wiki's current Fedora
   compose, in wiki order; and
@@ -26,116 +26,145 @@ the section listing, and requires `--matrix`. With `--section` or
 `--section-id`, only that section is searched; without either, the whole matrix
 is searched. There is no fuzzy matching.
 
-All options use only the current event's pages. The command reads from the
-public Fedora wiki and never logs in, edits, or creates pages.
+`rere report` reports exactly one result for the current Fedora validation
+event. It reuses the `list` selectors exactly, so anything you can point at in
+the listing can be written into:
 
-## Usage
+```sh
+rere report --matrix Base --section blocking-x86 --test QA:Testcase_boot \
+    --type Workstation --result fail --bug 123456 --bug 234567 \
+    --ref 'My note' --user lruzicka
+```
+
+- `--matrix` and `--test` are required. `--section`, `--section-id` and
+  `--test-name` narrow the target the same way as in `list`; `--type` (alias
+  `--env`) picks the result column. Columns match case-insensitively, but
+  spaces and underscores stay distinct (`x86_64 BIOS` is not `x86 64 bios`),
+  nothing is guessed, and omitting `--type` only works when exactly one
+  row/column cell remains after all filters.
+- `--result` is one of `pass`, `fail`, `warn` and is always required in some
+  form: there is no implicit default. Optional defaults for `--user` and
+  `--result` may come from the config file (below); command-line options
+  always win.
+- `--user` names the author shown in the result; it is never a login
+  credential. Without it, a real report uses the logged-in wiki account
+  name; a dry run cannot know it and says so.
+- `--bug` is repeatable and accepts strictly positive numeric Bugzilla IDs.
+- `--ref` is an optional single-line note of at most 250 characters after
+  trimming; control characters and line breaks are rejected — in the input
+  as given, so even edge padding cannot smuggle a newline in — and wikitext
+  and HTML punctuation (`& { } [ ] < > | ' = ~ _ : * # ;`) are written as
+  numeric character references, so a note can never change the page
+  structure, summon a magic word, auto-link a URL, or start a list. An
+  empty note inserts no `<ref>` at all.
+- `--dry-run` previews the report: it shows the wiki host, the concrete page
+  (never `Current`), the section, test, variant, column, status, and the
+  planned `{{result}}` template, and never logs in or edits. With an unknown
+  author the preview uses a visible placeholder author and marks the
+  duplicate check as incomplete. A known duplicate (from `--user` or the
+  config) is still reported in a dry run, with exit code `4`.
+- `--staging` switches the target from `fedoraproject.org` to
+  `stg.fedoraproject.org`.
+- This slice always targets the current Fedora event; there are no options to
+  pin a compose or another stream.
+
+One invocation writes at most one new result, only through
+`wikitcms`'s `page.add_result(result, row, env, allowdupe=False)`. A result by
+the same author (compared case-insensitively) already in the cell is never
+duplicated or overwritten: `rere` refuses before editing and exits `4`. After
+writing, the same concrete page is re-read fresh and the exact result
+(author, status, bugs, note) must be confirmed in the exact cell; if the
+edit cannot be confirmed, or the write call fails after being attempted,
+`rere` tells you to check the wiki before retrying and exits `1`.
+
+## Configuration
+
+`rere report` reads optional defaults from `$XDG_CONFIG_HOME/rere/config.ini`
+or, without `XDG_CONFIG_HOME`, `~/.config/rere/config.ini`:
+
+```ini
+[report]
+user = lruzicka
+result = pass
+```
+
+Only the `[report]` section exists, with only the `user` and `result` keys;
+anything else — including inherited `[DEFAULT]` keys — is a usage error. A
+relative `XDG_CONFIG_HOME` value is invalid per the XDG spec and is ignored,
+falling back to `~/.config`. `--config PATH` selects one explicit file
+instead — a missing or broken explicit file is reported, never silently
+ignored. `rere list` never reads any configuration. No credentials are ever
+read or stored by `rere`; `user` is only the author text shown in results.
+
+## Authentication
+
+Reading (including `--dry-run`) is anonymous and never logs in. A real
+`rere report` calls `Wiki.login()` before it resolves the current event, so
+the target is resolved on the logged-in connection — a configured `--user`
+never bypasses authentication. Fedora wiki logins use OpenID Connect
+through `openidc-client>=0.4`, the minimum `wikitcms 2.6.23` works with for
+token auth, and it is a normal required dependency of `rere`: Poetry and
+PyPI installs bring it automatically, so an existing checkout only needs
+one `poetry install` to pick it up — there is no separate step and nothing
+is installed at run time.
+
+The first login may open a browser for Fedora auth; the wiki then stores a
+token for later runs. Token handling belongs to the wiki login, not to
+`rere`. A failed login — for instance a failed token exchange, or a missing
+`openidc-client` library in an environment installed before it became a
+dependency — is reported as a clear login failure with exit code `1`, never
+a traceback.
+
+Exit codes:
+
+- `0` — listing, preview, or a written *and confirmed* result;
+- `1` — wiki communication failure, a failed write attempt, or an edit that
+  could not be confirmed (check the wiki before retrying);
+- `2` — command-line usage error, including invalid `--user`, `--bug`,
+  `--ref`, `--config` content, or a missing `--result` when no default is
+  configured;
+- `3` — no current event, or an unknown or ambiguous matrix, section, test,
+  variant, or result column;
+- `4` — the result would duplicate one already in the cell.
+
+Errors and suggested refinements go to stderr; output goes to stdout.
+
+## Usage examples
 
 ```sh
 rere list
 rere list --matrix Installation
-rere list --matrix Base
 rere list --matrix Base --section blocking-x86
-rere list --matrix Base --section "Release-blocking environments (x86_64)"
-rere list --matrix Base --section-id 2
 rere list --matrix Base --test QA:Testcase_some_test_name
-rere list --matrix Base --section blocking-x86 --test some_test_name
+rere report --matrix Base --test QA:Testcase_boot --dry-run   # preview, no login
+rere report --matrix Base --section blocking-x86 --test QA:Testcase_boot \
+    --type Workstation --result pass
+rere report --matrix desktop --section-id 2 --test window_manager \
+    --type Workstation --result pass --dry-run
 ```
 
-The overview output starts with the selected stream and release, followed by
-`Available matrices:` and `Available composes:` sections. The current compose
-is marked `(current)`.
+The `desktop` example targets a row whose canonical wiki title is spelled
+`QA:Testcase window manager` — a space after the prefix, as some live rows
+are — and `--test window_manager` resolves it through the shortcut the
+listing advertises. That row has two result columns, Workstation and KDE,
+so `--type` must name one; `rere` never guesses between them.
 
-With `--matrix`, the full matrix name is matched case-insensitively; surrounding
-whitespace is ignored and underscores are treated as spaces. The output shows
-the canonical matrix name, the concrete page title, and one line per wiki
-section that contains parsed test-result rows, in page order. Sections are
-deduplicated by wiki section ID, so a repeated heading remains visible as
-separate sections. A valid matrix without result tables still succeeds and says
-`No test-result tables found.` The matrix lookup uses only the current event's
-existing validation pages; it does not scan all composes for the release.
-
-Section lines look like:
-
-```text
-  [2] Release-blocking environments (x86_64)  (alias: blocking-x86)
-```
-
-The visible heading is shown without wiki or HTML markup. An alias, when shown,
-is safe to select and is derived deterministically from the visible heading:
-curated names include `x86`/`aarch` shortcuts such as `blocking-x86`,
-`boot-aarch`, and `ostree-aarch`, while other headings use a lower-case,
-hyphenated slug. Displayed headings keep the original architecture spelling
-(`x86_64`, `aarch64`). Aliases do not depend on section order or section IDs, so
-they remain stable when a page is renumbered. Generated aliases depend on the
-current heading wording, so editing a heading can change or remove its alias.
-Section IDs are valid only for one revision of a page; use `--section-id` with
-the IDs shown for that revision.
-
-If a heading or alias is duplicated, or if an alias would collide with another
-heading, the ambiguous alias is not advertised and selection by that alias
-fails closed. Curated aliases are reserved within their matrix and are never
-rebound to an unrelated generated slug. Use the full heading when it is unique,
-or `--section-id` when IDs are needed to distinguish duplicate headings.
-
-With `--section`, matching accepts the exact full visible heading
-case-insensitively, ignoring surrounding whitespace and treating underscores as
-spaces, or accepts a listed alias. The output shows the concrete matrix and
-page, the selected section, and the section's tests in wiki order. Each test is
-shown by its canonical `row.testcase`, with the distinct `row.name` when
-available. Current `QA:Testcase_...` and legacy `QA:TestCases/...` titles also
-show a shortcut alias: the exact suffix after that prefix. The alias is omitted
-when it would be ambiguous within the selected section; the full title always
-remains usable.
-
-With `--test`, the selector is matched case-insensitively, ignoring surrounding
-whitespace and treating underscores as spaces. A `qa testcase ...` spelling is
-accepted as an alternative punctuation form of `QA:Testcase_...`, while slashes
-in legacy titles are not flattened. An exact canonical title wins over an alias.
-Without `--section` or `--section-id`, the whole matrix is searched. If several
-rows share one canonical title, each match is printed as a separate block in
-page order, labeled with its section ID and heading and with `row.name` when it
-is distinctive. A block lists the actual result columns from `row.results`, one
-per line, in wiki order; non-result table headers, result statuses, and users
-are not printed.
-
-Result-column output looks like:
-
-```text
-Test: QA:Testcase_some_test_name
-  Section: [2] Release-blocking environments (x86_64)
-  Name: Some test name
-  Result columns:
-    Workstation
-    KDE
-    BIOS/UEFI
-```
-
-An unknown or partial test selector exits `3` with helpful title candidates on
-stderr. If distinct canonical titles share an alias in the searched scope, the
-alias is not advertised there and selecting it fails with `3`; select either
-full title instead.
-
-Exit codes for this slice:
-
-- `0` — listing completed;
-- `1` — wiki communication failure;
-- `2` — command-line usage error, including a bare `rere`, `--section`,
-  `--section-id`, or `--test` without `--matrix`, or combining `--section` with
-  `--section-id`;
-- `3` — no current event, the current event has no validation matrices, or the
-  requested matrix, section, section ID, or test title is unknown or ambiguous.
+See the `list` sections above for the details of matrix, section, alias, and
+test-title matching; `report` accepts the same identifiers.
 
 ## Requirements and tests
 
-Requires Python 3.9 or newer, `wikitcms>=2.6.23`, `mwclient`, and `requests`
-(installed as direct dependencies). The test extra installs pytest:
+Requires Python 3.9 or newer, `wikitcms>=2.6.23`, `mwclient`, `requests`, and
+`openidc-client>=0.4` (all installed as direct dependencies; `openidc-client`
+is what `wikitcms` uses for Fedora's OIDC wiki login). The test extra
+installs pytest:
 
 ```sh
-pip install -e '.[test]'
-pytest
+poetry install --extras test
+poetry run pytest
 ```
 
-The tests are offline: they replace the wiki connection boundary with real
-`wikitcms` page objects constructed from explicit information, and they do not
-contact a wiki.
+The tests are offline: they replace only the wiki connection boundary with
+objects backed by a local text store, so real `wikitcms` parsing and the real
+`{{result}}`-writing machinery run against faked API edges. No test contacts
+a wiki, logs in, or stores credentials.
