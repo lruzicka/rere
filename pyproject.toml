@@ -7,7 +7,7 @@ name = "rere"
 version = "0.1.0"
 description = "Read and write Fedora release validation wiki results"
 requires-python = ">=3.9"
-dependencies = ["mwclient", "requests", "wikitcms>=2.6.23"]
+dependencies = ["mwclient", "requests", "wikitcms>=2.6.23", "openidc-client>=0.4"]
 
 [project.optional-dependencies]
 test = ["pytest"]
