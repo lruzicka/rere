@@ -18,11 +18,16 @@ usable alias where one can be assigned.
 `--section <name>` shows the tests in one section, selected by the exact full
 visible heading or by the alias shown in the matrix listing. `--section-id <id>`
 selects by the displayed section ID, which is useful when two sections share
-the same heading. Both options require `--matrix`, are mutually exclusive, and
-use only the current event's pages.
+the same heading. Both options require `--matrix` and are mutually exclusive.
 
-The command reads from the public Fedora wiki and never logs in, edits, or
-creates pages.
+`--test <title>` shows the concrete result columns of the selected test rows.
+It accepts the exact canonical wiki title or the shortcut suffix advertised by
+the section listing, and requires `--matrix`. With `--section` or
+`--section-id`, only that section is searched; without either, the whole matrix
+is searched. There is no fuzzy matching.
+
+All options use only the current event's pages. The command reads from the
+public Fedora wiki and never logs in, edits, or creates pages.
 
 ## Usage
 
@@ -33,6 +38,8 @@ rere list --matrix Base
 rere list --matrix Base --section blocking-x86
 rere list --matrix Base --section "Release-blocking environments (x86_64)"
 rere list --matrix Base --section-id 2
+rere list --matrix Base --test QA:Testcase_some_test_name
+rere list --matrix Base --section blocking-x86 --test some_test_name
 ```
 
 The overview output starts with the selected stream and release, followed by
@@ -75,18 +82,49 @@ With `--section`, matching accepts the exact full visible heading
 case-insensitively, ignoring surrounding whitespace and treating underscores as
 spaces, or accepts a listed alias. The output shows the concrete matrix and
 page, the selected section, and the section's tests in wiki order. Each test is
-shown by `row.testcase`, with the distinct `row.name` when available; result
-columns and result values are not listed.
+shown by its canonical `row.testcase`, with the distinct `row.name` when
+available. Current `QA:Testcase_...` and legacy `QA:TestCases/...` titles also
+show a shortcut alias: the exact suffix after that prefix. The alias is omitted
+when it would be ambiguous within the selected section; the full title always
+remains usable.
+
+With `--test`, the selector is matched case-insensitively, ignoring surrounding
+whitespace and treating underscores as spaces. A `qa testcase ...` spelling is
+accepted as an alternative punctuation form of `QA:Testcase_...`, while slashes
+in legacy titles are not flattened. An exact canonical title wins over an alias.
+Without `--section` or `--section-id`, the whole matrix is searched. If several
+rows share one canonical title, each match is printed as a separate block in
+page order, labeled with its section ID and heading and with `row.name` when it
+is distinctive. A block lists the actual result columns from `row.results`, one
+per line, in wiki order; non-result table headers, result statuses, and users
+are not printed.
+
+Result-column output looks like:
+
+```text
+Test: QA:Testcase_some_test_name
+  Section: [2] Release-blocking environments (x86_64)
+  Name: Some test name
+  Result columns:
+    Workstation
+    KDE
+    BIOS/UEFI
+```
+
+An unknown or partial test selector exits `3` with helpful title candidates on
+stderr. If distinct canonical titles share an alias in the searched scope, the
+alias is not advertised there and selecting it fails with `3`; select either
+full title instead.
 
 Exit codes for this slice:
 
 - `0` — listing completed;
 - `1` — wiki communication failure;
-- `2` — command-line usage error, including a bare `rere`, `--section` or
-  `--section-id` without `--matrix`, or combining `--section` with
+- `2` — command-line usage error, including a bare `rere`, `--section`,
+  `--section-id`, or `--test` without `--matrix`, or combining `--section` with
   `--section-id`;
 - `3` — no current event, the current event has no validation matrices, or the
-  requested matrix, section, or section ID is unknown or ambiguous.
+  requested matrix, section, section ID, or test title is unknown or ambiguous.
 
 ## Requirements and tests
 

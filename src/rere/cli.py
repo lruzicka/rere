@@ -10,7 +10,14 @@ import requests.exceptions
 from wikitcms.page import ValidationPage
 from wikitcms.wiki import Wiki
 
-from .sections import Section, build_catalog, normalize_matrix_name, resolve_section
+from .sections import (
+    Section,
+    build_catalog,
+    normalize_matrix_name,
+    resolve_section,
+    visible_heading,
+)
+from .testcases import advertised_aliases, candidate_titles, match_test_rows
 
 EXIT_OK = 0
 EXIT_WIKI_ERROR = 1
@@ -33,7 +40,9 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Show the validation matrices for the current Fedora event and "
             "deduplicated composes for the same release. With --matrix, show "
-            "the result-table sections of one matrix instead."
+            "the result-table sections of one matrix instead; --section, "
+            "--section-id, and --test select tests or inspect one test's "
+            "result columns."
         ),
     )
     list_parser.add_argument(
@@ -60,6 +69,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "with --matrix, list the tests in the section with this exact "
             "displayed wiki section ID; IDs are revision-local"
+        ),
+    )
+    list_parser.add_argument(
+        "--test",
+        metavar="TITLE",
+        help=(
+            "with --matrix, show the result columns of a test selected by "
+            "its exact wiki title or listed shortcut; with --section or "
+            "--section-id only that section is searched, otherwise the whole "
+            "matrix is searched"
         ),
     )
     return parser
@@ -140,8 +159,72 @@ def _report_section_choices(requested, sections, matches, ambiguous: bool) -> in
     return EXIT_NO_TARGET
 
 
-def _list_matrix_section(page, catalog, section: str | None, section_id: str | None) -> int:
-    """List the tests in one selected section of a matrix page."""
+def _test_candidate_line(title: str, alias: str | None) -> str:
+    """Format one test-title candidate without claiming a colliding alias."""
+    line = f"  {title}"
+    if alias:
+        line += f"  (alias: {alias})"
+    return line
+
+
+def _report_test_choices(
+    requested: str,
+    rows,
+    colliding: tuple[str, ...],
+    scope: str,
+) -> int:
+    """Report unknown or colliding test titles on stderr and return exit 3."""
+    if colliding:
+        print(
+            f"rere list: test alias {requested!r} is ambiguous in {scope}; "
+            "matching titles:",
+            file=sys.stderr,
+        )
+        for title in colliding:
+            print(f"  {title}", file=sys.stderr)
+    else:
+        print(
+            f"rere list: no test matches {requested!r} in {scope}; "
+            "available tests:",
+            file=sys.stderr,
+        )
+        for title, alias in candidate_titles(rows):
+            print(_test_candidate_line(title, alias), file=sys.stderr)
+    return EXIT_NO_TARGET
+
+
+def _list_test_rows(page, rows, requested: str, scope: str) -> int:
+    """Print one block per selected row, using only result-cell columns."""
+    matches, colliding = match_test_rows(rows, requested)
+    if colliding:
+        return _report_test_choices(
+            requested, rows, colliding=colliding, scope=scope
+        )
+    if not matches:
+        return _report_test_choices(requested, rows, colliding=(), scope=scope)
+
+    print(f"Matrix: {page.testtype}")
+    print(f"Page: {page.name}")
+    for row in matches:
+        print(f"Test: {row.testcase}")
+        print(f"  Section: [{row.secid}] {visible_heading(row.section)}")
+        name = _display_name(row)
+        if name:
+            print(f"  Name: {name}")
+        print("  Result columns:")
+        for column in row.results.keys():
+            print(f"    {column}")
+    return EXIT_OK
+
+
+def _list_matrix_section(
+    page,
+    catalog,
+    section: str | None,
+    section_id: str | None,
+    test: str | None = None,
+) -> int:
+    """List tests or one test's result columns in a selected section."""
     matches = resolve_section(catalog, name=section, secid=section_id)
     if len(matches) != 1:
         selector = section if section is not None else section_id
@@ -150,14 +233,22 @@ def _list_matrix_section(page, catalog, section: str | None, section_id: str | N
         )
 
     selected = matches[0]
+    if test is not None:
+        scope = f"section [{selected.secid}] {selected.display_heading}"
+        return _list_test_rows(page, selected.rows, test, scope)
+
     print(f"Matrix: {page.testtype}")
     print(f"Page: {page.name}")
     print(f"Section: [{selected.secid}] {selected.display_heading}")
     print("Tests:")
+    aliases = advertised_aliases(selected.rows)
     for row in selected.rows:
         testcase = str(row.testcase)
         name = _display_name(row)
         suffix = f"  ({name})" if name else ""
+        alias = aliases.get(testcase)
+        if alias:
+            suffix += f"  (alias: {alias})"
         print(f"  {testcase}{suffix}")
     return EXIT_OK
 
@@ -167,6 +258,7 @@ def _list_matrix(
     requested: str,
     section: str | None = None,
     section_id: str | None = None,
+    test: str | None = None,
 ) -> int:
     """List the result sections of one selected matrix page."""
     wanted = normalize_matrix_name(requested)
@@ -182,8 +274,15 @@ def _list_matrix(
     catalog = build_catalog(page.testtype, page)
     if section is not None or section_id is not None:
         return _list_matrix_section(
-            page, catalog, section=section, section_id=section_id
+            page,
+            catalog,
+            section=section,
+            section_id=section_id,
+            test=test,
         )
+    if test is not None:
+        rows = [row for item in catalog.sections for row in item.rows]
+        return _list_test_rows(page, rows, test, f"matrix {page.testtype}")
 
     print(f"Matrix: {page.testtype}")
     print(f"Page: {page.name}")
@@ -217,6 +316,7 @@ def _list(
     matrix: str | None = None,
     section: str | None = None,
     section_id: str | None = None,
+    test: str | None = None,
 ) -> int:
     """Perform the read-only ``list`` operation."""
     event = wiki.get_current_event(dist="Fedora")
@@ -239,7 +339,11 @@ def _list(
 
     if matrix is not None:
         return _list_matrix(
-            pages, matrix, section=section, section_id=section_id
+            pages,
+            matrix,
+            section=section,
+            section_id=section_id,
+            test=test,
         )
 
     composes = _available_composes(wiki, event, current)
@@ -264,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if (args.section is not None or args.section_id is not None) and args.matrix is None:
         parser.error("--section and --section-id require --matrix")
+    if args.test is not None and args.matrix is None:
+        parser.error("--test requires --matrix")
 
     try:
         return _list(
@@ -271,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
             matrix=args.matrix,
             section=args.section,
             section_id=args.section_id,
+            test=args.test,
         )
     except (
         mwclient.errors.MwClientError,
