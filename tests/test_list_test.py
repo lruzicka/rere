@@ -85,10 +85,26 @@ COLLISION_TEXT = """Intro.
 """
 COLLISION_HEADINGS = [("Collision Tests", 2)]
 
+# A live-Desktop-style section 2: the canonical wiki title spells the
+# modern prefix with a space delimiter ("QA:Testcase window manager")
+# and the row exposes exactly two result columns.
+SPACE_TEXT = """Intro.
+== Release-blocking desktops: x86 / x86_64 ==
+{| class="wikitable"
+! Milestone !! Test !! Workstation !! KDE
+|-
+| Alpha
+| [[QA:Testcase window manager|Window manager]]
+| {{result|none}}
+| {{result|none}}
+|}
+"""
+SPACE_HEADINGS = [("Release-blocking desktops: x86 / x86_64", 2)]
 
-def _wiki(text, headings):
+
+def _wiki(text, headings, testtype="Base"):
     wiki = MatrixWiki()
-    page = _with_text(_compose_page(wiki, *CURRENT, "Base"), text, headings)
+    page = _with_text(_compose_page(wiki, *CURRENT, testtype), text, headings)
     wiki.current_pages = [page]
     wiki.release_pages = [page]
     return wiki
@@ -154,6 +170,22 @@ def test_alias_suffixes_preserve_spelling_and_namespaces_stay_distinct():
     assert normalize_test_selector("QA:TestCases/Foo") != (
         normalize_test_selector("QA:Testcase_Foo")
     )
+
+
+def test_alias_prefix_strips_underscore_or_space_case_insensitively():
+    """Live rows spell the modern prefix with a space or an underscore;
+    either delimiter, in any case, leaves the exact suffix as the alias,
+    and the legacy namespace slash still never flattens into it."""
+    assert title_alias("QA:Testcase window manager") == "window manager"
+    assert title_alias("qa:testcase window manager") == "window manager"
+    assert title_alias("QA:TESTCASE_WINDOW_MANAGER") == "WINDOW_MANAGER"
+    assert title_alias("qa:testcases/legacy_test") == "legacy_test"
+    # No delimiter at all, or an empty suffix: nothing to advertise.
+    assert title_alias("QA:Testcase") is None
+    assert title_alias("QA:Testcase ") is None
+    assert title_alias("qa:testcase_") is None
+    # The suffix keeps its namespace separator rather than flattening it.
+    assert title_alias("QA:Testcases/nested/Row") == "nested/Row"
 
 
 def test_section_listing_keeps_title_and_name_and_appends_usable_alias(
@@ -341,6 +373,61 @@ def test_test_requires_matrix_before_any_wiki_access(monkeypatch, capsys):
     assert exc.value.code == 2
     assert captured.out == ""
     assert "usage:" in captured.err.lower()
+
+
+def test_space_delimited_testcase_advertises_a_usable_alias(monkeypatch, capsys):
+    """A real live-Desktop row spells the canonical title with a space
+    after the QA:Testcase prefix; the section listing must still show
+    the exact suffix as the test's shortcut."""
+    fake_wiki = _wiki(SPACE_TEXT, SPACE_HEADINGS, testtype="Desktop")
+
+    code, listing = _invoke(
+        monkeypatch,
+        capsys,
+        fake_wiki,
+        ["list", "--matrix", "Desktop", "--section-id", "2"],
+    )
+
+    assert code == 0
+    assert listing.err == ""
+    line = next(
+        line for line in listing.out.splitlines()
+        if "QA:Testcase window manager" in line
+    )
+    assert "Window manager" in line
+    assert re.search(r"(?i)alias\s*:\s*window manager\b", line), line
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        "window_manager",
+        "window manager",
+        "QA:Testcase window manager",
+        "QA:Testcase_window_manager",
+    ],
+)
+def test_shortcut_resolves_space_delimited_testcase_to_both_columns(
+    monkeypatch, capsys, selector
+):
+    """The advertised suffix resolves with underscores or spaces, exactly
+    like the user's --test window_manager, and lists both real result
+    columns of the row."""
+    fake_wiki = _wiki(SPACE_TEXT, SPACE_HEADINGS, testtype="Desktop")
+
+    code, captured = _invoke(
+        monkeypatch,
+        capsys,
+        fake_wiki,
+        ["list", "--matrix", "Desktop", "--section-id", "2", "--test", selector],
+    )
+
+    assert code == 0, captured.err
+    assert captured.err == ""
+    blocks = _blocks(captured.out)
+    assert [block["title"] for block in blocks] == ["QA:Testcase window manager"]
+    assert _columns(blocks[0]) == ["Workstation", "KDE"]
+    assert _label(blocks[0], "Name") == "Window manager"
 
 
 def test_colliding_aliases_are_not_advertised_but_full_titles_still_work(

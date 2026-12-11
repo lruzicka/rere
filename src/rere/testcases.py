@@ -1,17 +1,26 @@
 """Test-title aliases and exact selection for ``rere list --matrix``.
 
-Only two real title families get a shortcut: the current ``QA:Testcase_``
-style and the legacy ``QA:TestCases/`` style.  Prefixes are stripped as
-written, preserving the suffix exactly; namespace separators are never
-flattened.
+Only two real title families get a shortcut: the current ``QA:Testcase``
+style — delimited by an underscore or a space, as live rows spell it —
+and the legacy ``QA:TestCases/`` style.  Prefixes are stripped
+case-insensitively, preserving the suffix exactly; namespace separators
+are never flattened.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
 
-CURRENT_PREFIX = "QA:Testcase_"
-LEGACY_PREFIX = "QA:TestCases/"
+# Shortcut-strippable prefixes, casefolded for matching.  The modern
+# "QA:Testcase" family is delimited by an underscore or a space (live
+# rows spell both, e.g. "QA:Testcase window manager"); the legacy
+# "QA:TestCases/" namespace keeps its slash, which never collapses into
+# the modern families.  All are ASCII, so casefolding keeps their length.
+STRIPPABLE_PREFIXES = (
+    "qa:testcase_",
+    "qa:testcase ",
+    "qa:testcases/",
+)
 
 _ALT_SELECTOR_PREFIX = "qa testcase "
 _CANONICAL_SELECTOR_PREFIX = "qa:testcase "
@@ -33,8 +42,9 @@ def normalize_test_selector(text: str) -> str:
 def test_alias(title: str) -> str | None:
     """Return the exact suffix alias for a recognized title, if nonempty."""
     text = str(title)
-    for prefix in (CURRENT_PREFIX, LEGACY_PREFIX):
-        if text.startswith(prefix) and len(text) > len(prefix):
+    casefolded = text.casefold()
+    for prefix in STRIPPABLE_PREFIXES:
+        if casefolded.startswith(prefix) and len(text) > len(prefix):
             return text[len(prefix) :]
     return None
 

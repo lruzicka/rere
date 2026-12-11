@@ -1,4 +1,9 @@
-"""Command-line interface for ``rere``."""
+"""Command-line interface for ``rere``.
+
+``rere list`` inspects the current Fedora validation results read-only.
+``rere report`` reports one result, optionally configured with
+``[report]`` defaults, with a ``--dry-run`` preview that never logs in.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +15,21 @@ import requests.exceptions
 from wikitcms.page import ValidationPage
 from wikitcms.wiki import Wiki
 
+from .events import current_validation_pages, event_triple, triple_text
+from .report import (
+    HOST,
+    STAGING_HOST,
+    EXIT_DUPLICATE,
+    EXIT_NO_TARGET,
+    EXIT_OK,
+    EXIT_WIKI_ERROR,
+    ReportError,
+    RESULT_CHOICES,
+    prepare_report,
+    positive_bug_argument,
+    run_report,
+    safe_author_argument,
+)
 from .sections import (
     Section,
     build_catalog,
@@ -19,18 +39,14 @@ from .sections import (
 )
 from .testcases import advertised_aliases, candidate_titles, match_test_rows
 
-EXIT_OK = 0
-EXIT_WIKI_ERROR = 1
-EXIT_NO_TARGET = 3
-
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for the read-only listing slice."""
     parser = argparse.ArgumentParser(
         prog="rere",
         description=(
-            "Inspect Fedora release validation results. "
-            "This command is read-only and does not log in."
+            "Inspect and report Fedora release validation results: "
+            "read with 'rere list', write one result with 'rere report'."
         ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -81,26 +97,108 @@ def build_parser() -> argparse.ArgumentParser:
             "matrix is searched"
         ),
     )
+    report_parser = subparsers.add_parser(
+        "report",
+        help="report one result to the wiki, or preview it with --dry-run",
+        description=(
+            "Report one validation result for the current Fedora compose: "
+            "pick the target with the same selectors rere list shows, then "
+            "name the status, author, bugs and an optional single-line "
+            "note. A real report logs in (Fedora OIDC) and writes exactly "
+            "one result; --dry-run previews it without logging in. "
+            "Optional defaults for --user and --result come from the "
+            "[report] section of rere's config file."
+        ),
+    )
+    report_parser.add_argument(
+        "--matrix",
+        metavar="MATRIX",
+        required=True,
+        help="the validation matrix to report into, matched as in rere list",
+    )
+    report_section_group = report_parser.add_mutually_exclusive_group()
+    report_section_group.add_argument(
+        "--section",
+        metavar="NAME",
+        help="report into a test of this section, by visible heading or listed alias",
+    )
+    report_section_group.add_argument(
+        "--section-id",
+        metavar="ID",
+        help="report into a test of this section, by its displayed section ID",
+    )
+    report_parser.add_argument(
+        "--test",
+        metavar="TITLE",
+        required=True,
+        help="the test to report into, by its exact wiki title or listed shortcut",
+    )
+    report_parser.add_argument(
+        "--test-name",
+        metavar="NAME",
+        help="pick one row among several referring to the same test, by variant name",
+    )
+    report_column_group = report_parser.add_mutually_exclusive_group()
+    report_column_group.add_argument(
+        "--type",
+        metavar="COLUMN",
+        dest="column",
+        help="the result column (environment) to report into; matches case-insensitively, but spaces and underscores stay distinct",
+    )
+    report_column_group.add_argument(
+        "--env",
+        metavar="COLUMN",
+        dest="column",
+        help="alias of --type",
+    )
+    report_parser.add_argument(
+        "--user",
+        metavar="USER",
+        type=safe_author_argument,
+        help=(
+            "the author shown in the result; this is not a login. Without "
+            "it a real report uses the logged-in wiki account name"
+        ),
+    )
+    report_parser.add_argument(
+        "--result",
+        metavar="RESULT",
+        choices=RESULT_CHOICES,
+        help="the result status (pass, fail or warn)",
+    )
+    report_parser.add_argument(
+        "--bug",
+        metavar="ID",
+        action="append",
+        type=positive_bug_argument,
+        default=[],
+        dest="bug",
+        help="a Bugzilla ID to record with the result; repeat for several bugs",
+    )
+    report_parser.add_argument(
+        "--ref",
+        metavar="NOTE",
+        help=(
+            "a plain single-line note of at most 250 characters, shown as a "
+            "<ref> with wikitext and HTML escaped"
+        ),
+    )
+    report_parser.add_argument(
+        "--config",
+        metavar="PATH",
+        help="use this config file instead of the default location",
+    )
+    report_parser.add_argument(
+        "--staging",
+        action="store_true",
+        help="use the staging wiki (stg.fedoraproject.org) instead of the production one",
+    )
+    report_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="preview the report without logging in or editing",
+    )
     return parser
-
-
-def _triple_text(dist: str, triple: tuple[str, str, str]) -> str:
-    """Format a release/milestone/compose triple with its stream."""
-    return " ".join(part for part in (dist, *triple) if part)
-
-
-def _event_triple(event) -> tuple[str, str, str]:
-    """Return the current event's release/milestone/compose triple."""
-    return (str(event.release), str(event.milestone), str(event.compose))
-
-
-def _current_pages(event) -> list[ValidationPage]:
-    """Return current validation pages in wiki order, ignoring redirects."""
-    return [
-        page
-        for page in event.result_pages
-        if isinstance(page, ValidationPage) and not page.redirect
-    ]
 
 
 def _section_line(section: Section) -> str:
@@ -327,10 +425,10 @@ def _list(
         )
         return EXIT_NO_TARGET
 
-    pages = _current_pages(event)
-    current = _event_triple(event)
+    pages = current_validation_pages(event)
+    current = event_triple(event)
     if not pages:
-        target = _triple_text(event.dist, current)
+        target = triple_text(event.dist, current)
         print(
             f"rere list: current validation event {target} has no validation matrices",
             file=sys.stderr,
@@ -357,15 +455,12 @@ def _list(
     print("Available composes:")
     for triple in composes:
         marker = " (current)" if triple == current else ""
-        print(f"  {_triple_text(event.dist, triple)}{marker}")
+        print(f"  {triple_text(event.dist, triple)}{marker}")
     return EXIT_OK
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Run the CLI and return its process exit code."""
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
+def _dispatch_list(parser, args) -> int:
+    """Run the read-only ``list`` operation."""
     if (args.section is not None or args.section_id is not None) and args.matrix is None:
         parser.error("--section and --section-id require --matrix")
     if args.test is not None and args.matrix is None:
@@ -385,3 +480,35 @@ def main(argv: list[str] | None = None) -> int:
     ) as err:
         print(f"rere list: wiki communication failed: {err}", file=sys.stderr)
         return EXIT_WIKI_ERROR
+
+
+def _dispatch_report(args) -> int:
+    """Validate the request, then run ``report`` against the chosen wiki."""
+    try:
+        spec = prepare_report(args)
+    except ReportError as err:
+        print(f"rere report: {err}", file=sys.stderr)
+        return err.exit_code
+
+    host = STAGING_HOST if args.staging else HOST
+    try:
+        return run_report(Wiki(host=host), spec, host)
+    except ReportError as err:
+        print(f"rere report: {err}", file=sys.stderr)
+        return err.exit_code
+    except (
+        mwclient.errors.MwClientError,
+        requests.exceptions.RequestException,
+    ) as err:
+        print(f"rere report: wiki communication failed: {err}", file=sys.stderr)
+        return EXIT_WIKI_ERROR
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the CLI and return its process exit code."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "report":
+        return _dispatch_report(args)
+    return _dispatch_list(parser, args)
